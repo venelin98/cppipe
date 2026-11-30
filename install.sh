@@ -6,8 +6,7 @@ cd src
 PREFIX=/usr/local
 
 # Compile cppipe
-options="-std=c++17 -Ofast -fwhole-program -march=native -DNDEBUG -Wall -Wextra -Wno-parentheses -Wno-unused-result -s -pipe"
-# options="-std=c++17 -g"
+options="-std=c++17 -O2 -fwhole-program -march=native -DNDEBUG -Wall -Wextra -Wno-parentheses -Wno-unused-result -s -pipe"
 c++ -o cppipe $options cppipe.cpp
 chmod 755 cppipe
 mv cppipe ${PREFIX}/bin
@@ -17,5 +16,3 @@ mkdir -p -m755 ${PREFIX}/include/cppipe
 cp basicTypes.h commands.hpp commands.inl childProcess.hpp childProcess.inl ${PREFIX}/include/cppipe
 chmod 644 ${PREFIX}/include/cppipe/*
 
-# Clear old cache
-rm -rf ~/.cache/cppipe ${XDG_CACHE_HOME}/cppipe

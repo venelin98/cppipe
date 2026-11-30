@@ -110,7 +110,7 @@ inline std::string $(const PendingCmd& c)
 
 	// Remove trailing newlines
 	int i = output.size() - 1;
-	while(i > 0 && output[i] == '\n')
+	while(i >= 0 && output[i] == '\n')
 		--i;
 
 	// erase the newlines
@@ -255,7 +255,7 @@ inline DeadProc operator||(DeadProc p, const Cmd& ccmd)
 
 inline PendingCmd& operator>(const PendingCmd& c, const char* file)
 {
-	fd_t fd = _cppipe::open_or_die(file, O_WRONLY | O_CREAT);
+	fd_t fd = _cppipe::open_or_die(file, O_WRONLY | O_CREAT | O_TRUNC);
 	return c > fd;
 }
 inline PendingCmd& operator>(const PendingCmd& ccmd, fd_t fd)
@@ -279,7 +279,7 @@ inline PendingCmd& operator>>(const PendingCmd& c, fd_t fd)
 
 inline PendingCmd& operator>=(const PendingCmd& c, const char* file)
 {
-	fd_t fd = _cppipe::open_or_die(file, O_WRONLY | O_CREAT);
+	fd_t fd = _cppipe::open_or_die(file, O_WRONLY | O_CREAT | O_TRUNC);
 	return c >= fd;
 }
 inline PendingCmd& operator>=(const PendingCmd& ccmd, fd_t fd)

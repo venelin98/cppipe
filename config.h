@@ -17,7 +17,13 @@ const char* CXX = "c++";
 #define RELEASE_FLAGS "-O2", "-s"
 
 // ...for both C and C++
-#define CPPFLAGS  "-fwhole-program", "-march=native", "-Wall", "-Wextra", "-pipe"
+// -fwhole-program is gcc only: clang warns about it
+#ifdef __clang__
+#define GCC_FLAGS
+#else
+#define GCC_FLAGS "-fwhole-program",
+#endif
+#define CPPFLAGS  GCC_FLAGS "-march=native", "-Wall", "-Wextra", "-pipe"
 
 // ...for C
 #define CFLAGS CPPFLAGS

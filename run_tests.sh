@@ -17,4 +17,7 @@ cppipe test/c_file.c
 # Test the cppipe command
 ./test/command_line_test.sh
 
+# Test that it compiles only when it has to
+./test/recompile_test.sh
+
 echo ALL TESTS PASSED

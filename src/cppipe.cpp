@@ -7,8 +7,6 @@
 #include <optional>
 
 #include <unistd.h>
-#include <fcntl.h>
-#include <sys/mman.h>
 #include "commands.hpp"
 #include "../config.h"
 
@@ -24,31 +22,34 @@ enum SrcType
 namespace
 {
 
-struct MappedFile		// todo: move to utils
-{
-	// ~MappedFile()
-	// {
-	// 	munmap(data, len);
-	// }
-	char* data;
-	unsigned len;
-};
-
 // process the args until the src file arg is found, return its index
 int parse_args_until_src(int argc, char* argv[]);
+
+// whether the path is a file to compile: not a directory, not missing
+bool is_src_file(const fs::path& file);
 
 // find the source file to run, if it doesn't exist, exit program
 fs::path find_path_to_src(string_view src_file);
 
-// find the path of the cache for the given src_file path
-fs::path get_cache_dir_path(const fs::path& src_file);
+// find the path of the cache for the given src directory
+fs::path get_cache_dir_path(const fs::path& src_dir);
 
-// map file in memory with write permissions
-MappedFile mapfile_for_writing(const fs::path& file);
+// read the whole file, "" if it's not there
+string read_whole(const fs::path& file);
 
 // preprocess the src file, compare and overwrite the result to the previous version
 // return whether there was a difference
 bool preprocess_and_compare();
+
+// read dep_file, return whether all the files the last build used are unchanged
+bool deps_unchanged();
+
+// return whether the file was last changed before the files were last checked
+bool file_older(const fs::path& file, const fs::file_time_type& checked_time);
+
+// what the bin is built with (compiler + options)
+string build_info();
+void write_build_info();
 
 // only recompile if changes are present
 void compile_src_file();
@@ -61,15 +62,16 @@ const char DEBUG_PREFIX[] = "__DBG";
 
 // Context
 fs::path src_file;
+fs::path src_dir;
 SrcType src_type;
 fs::path cache_dir;
 fs::path preprocessed_file;
 fs::path bin;   // cache bins to avoid recompiles
+fs::path dep_file;   // the files the last build used, written by the compiler
+fs::path info_file;  // the compiler and options the last build used
 
 // Options
 bool debug = false;
-// just compare timestamps of the source and bin, don't preprocess
-bool quick = false;
 // Just compile, don't run
 bool dont_run = false;
 vector<const char*> additional_compiler_args;
@@ -83,12 +85,15 @@ int main(int argc, char* argv[])
 	// Init context
 	src_file = find_path_to_src( argv[src_arg] );
 	src_type = find_src_type( argv[src_arg] );
-	cache_dir = get_cache_dir_path(src_file);
+	src_dir = fs::canonical(src_file).parent_path();
+	cache_dir = get_cache_dir_path(src_dir);
 
 	preprocessed_file = cache_dir / (debug ? DEBUG_PREFIX : "") += src_file.stem()
 		+= (src_type == SrcType::C ? ".i" : ".ii");
 
 	bin = cache_dir / (debug ? DEBUG_PREFIX : "") += src_file.filename();
+	dep_file = cache_dir / (debug ? DEBUG_PREFIX : "") += src_file.stem() += ".d";
+	info_file = cache_dir / (debug ? DEBUG_PREFIX : "") += src_file.stem() += ".info";
 
 	// Compile the src
 	compile_src_file();
@@ -134,7 +139,6 @@ int parse_args_until_src(int argc, char* argv[])
 				"The binaries are cached and recompiled only if the source or it's headers have changed\n\n"
 				"Options:\n"
 				"-g debug the binary, asserts are also enabled\n"
-				"-q quicker, just compare source and binary time stamps, if included files were updated a recompile WON'T occur!\n"
 				"-n don't run, just compile the file without running it\n\n"
 
 				"Any other argument that begins with '-' is passed to the compiler e.g.:\n"
@@ -147,10 +151,6 @@ int parse_args_until_src(int argc, char* argv[])
 		else if( arg == "-g" )
 		{
 			debug = true;
-		}
-		else if( arg == "-q" )
-		{
-			quick = true;
 		}
 		else if( arg == "-n" )
 		{
@@ -176,9 +176,18 @@ int parse_args_until_src(int argc, char* argv[])
 	return src_arg;
 }
 
+// is_regular_file, not exists: a directory answers to exists() too and would
+// be read as a source below. The ec overload, the bare one throws - one
+// unreadable directory in CPPIPEPATH would abort
+bool is_src_file(const fs::path& file)
+{
+	error_code ec;
+	return fs::is_regular_file(file, ec);
+}
+
 fs::path find_path_to_src(string_view src_file)
 {
-	if(fs::exists(src_file))	// Found relative to CWD
+	if(is_src_file(src_file))	// Found relative to CWD
 	{
 		return src_file;
 	}
@@ -194,7 +203,7 @@ fs::path find_path_to_src(string_view src_file)
 		{
 			const fs::path path_entry = cppipepath.substr(begin, end - begin);
 
-			if( fs::path p = path_entry / src_file; fs::exists(p) )
+			if( fs::path p = path_entry / src_file; is_src_file(p) )
 			{
 				return p;
 			}
@@ -202,11 +211,14 @@ fs::path find_path_to_src(string_view src_file)
 	}
 
 	// Couldn't find the src
-	cerr << "File: " << src_file << " doesn't exist\n";
+	if(error_code ec; fs::exists(src_file, ec))	// a directory was skipped above
+		cerr << "File: " << src_file << " is not a source file\n";
+	else
+		cerr << "File: " << src_file << " doesn't exist\n";
 	exit(1);
 }
 
-fs::path get_cache_dir_path(const fs::path& src_file)
+fs::path get_cache_dir_path(const fs::path& src_dir)
 {
 	fs::path cache_dir;
 	if(char* XDG_CACHE = getenv("XDG_CACHE_HOME"))
@@ -221,39 +233,62 @@ fs::path get_cache_dir_path(const fs::path& src_file)
 	}
 	else
 	{
+		// /var/cache is the only cache a cron job, an init script or
+		// a systemd unit has: those run with no HOME
 		cache_dir = "/var/cache/cppipe";
 	}
-	cache_dir += fs::canonical( src_file ).parent_path();
-	fs::create_directories(cache_dir);
-	return cache_dir;
-}
-
-MappedFile mapfile_for_writing(const fs::path& file)
-{
-	fd_t fd = open(file.c_str(), O_RDWR);
-
-	MappedFile res;
-	res.len = lseek(fd, 0, SEEK_END);
-	res.data = (char*)mmap(nullptr, res.len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-
-	if(res.data == (void*)-1)
+	cache_dir += src_dir;
+	error_code ec;
+	fs::create_directories(cache_dir, ec);
+	if(ec)
 	{
-		cerr << "ERROR: Couldn't map " << file << " for writing\n";
+		cerr << "Cannot create cache dir: " << cache_dir << " " << ec.message() << "\n";
 		exit(1);
 	}
 
-	close(fd);
-	return res;
+	// owner_all, not what the umask gives: the cache holds the preprocessed src,
+	// which with the usual umask of 022 would be world readable, and whoever can
+	// write a cache dir can hand us a bin to run or a .ii to write through.
+	fs::permissions(cache_dir, fs::perms::owner_all, fs::perm_options::replace, ec);
+	if(ec)
+	{
+		cerr << "Cannot make " << cache_dir << " owner only: " << ec.message() << "\n";
+		exit(1);
+	}
+	return cache_dir;
+}
+
+string read_whole(const fs::path& file)
+{
+	// The size up front, not from tellg(): a directory or a special file has no
+	// end position, tellg() gives -1 and a string of -1 characters aborts
+	error_code ec;
+	const auto size = fs::file_size(file, ec);
+	if(ec)
+		return "";
+
+	string content(size, '\0');
+	ifstream in(file, ios::binary);
+	if( !in )
+		return "";
+
+	in.read(&content[0], content.size());
+	return content;
 }
 
 bool preprocess_and_compare()
 {
 	Cmd preprocess(
 		src_type == SrcType::C ? CC : CXX,
-		"-E"		// preprocess only
+		"-E",		// preprocess only
 		#ifdef __OpenBSD__
-		,"-I/usr/local/include" // not included by default on OpenBSD
+		"-I/usr/local/include", // not included by default on OpenBSD
 		#endif
+		"-MD",		// write the headers the src uses
+		"-MF", dep_file.c_str(),	// ...into dep_file, by default the file name is
+					// taken from the output file, and we have none
+		"-iquote", src_dir.c_str()	// "quoted" includes are found relative to the src,
+						// the src comes in on stdin so the compiler can't know
 		);
 
 	// Add preprocessor flags
@@ -269,6 +304,12 @@ bool preprocess_and_compare()
 
 	if(!debug)
 		preprocess +=  "-DNDEBUG";
+
+	// Extra arguments for the compiler go to both steps: -D, -U, -I and friends can only reach
+	// the source here, this is the last point where macros are still macros,
+	// the compile below works on the already preprocessed file.
+	for(const char* arg: additional_compiler_args)
+		preprocess += arg;
 
 	// Read source from stdin
 	preprocess += "-";
@@ -297,16 +338,16 @@ bool preprocess_and_compare()
 
 	Proc preprocessing = detachRedirInOut(preprocess);
 
-	// File to preprocess
-	MappedFile src = mapfile_for_writing(src_file);
+	// Read src file
+	string src = read_whole(src_file);
 
 	// If it begins with #! skip the first line
-	const char* p = src.data;
-	if(src.len > 1 && p[0] == '#' && p[1] == '!')
+	const char* p = src.data();
+	if(src.size() > 1 && src[0] == '#' && src[1] == '!')
 		while(*p != '\n')
 			++p;
 
-	write(preprocessing.in, p, src.len - (p - src.data));
+	write(preprocessing.in, p, src.size() - (p - src.data()));
 	close(preprocessing.in);
 
 	// Result of preprocessing as string
@@ -317,55 +358,28 @@ bool preprocess_and_compare()
 	// if( !wait(preprocessing) )   // preprocessing failed
 	// exit(1);
 
-	if( fs::exists(preprocessed_file) ) // todo: clean up if else blocks
-	{
-		if( fs::file_size(preprocessed_file) == new_pp.size() )
-		{
-			MappedFile old_pp = mapfile_for_writing(preprocessed_file);
-			if( !memcmp(old_pp.data, new_pp.data(), old_pp.len) ) // unchanged
-			{
-				return false;
-			}
-			else
-			{
-				memcpy(old_pp.data, &new_pp[0], old_pp.len);
-				munmap(old_pp.data, old_pp.len);
-				return true;
-			}
-			// todo
-			// munmap(data, len);
-		}
-		else
-		{
-			ofstream pp_file(preprocessed_file);
-			pp_file << new_pp;
-			return true;
-		}
-	}
-	else
-	{
-		ofstream pp_file(preprocessed_file);
-		pp_file << new_pp;
-		return true;
-	}
+	// Compare new preprocessed output to the previous
+	if( new_pp == read_whole(preprocessed_file) )
+		return false;
+
+	ofstream pp_file(preprocessed_file);
+	pp_file << new_pp;
+	return true;
 }
 
 void compile_src_file()
 {
-	if(quick)
-	{
-		error_code ec;
-		if(fs::last_write_time(src_file) < fs::last_write_time(bin, ec))
-		{
-			// Binary is newer then source, don't recompile
-			return;
-		}
-	}
+	// A different compiler or different options change the bin
+	bool info_changed = read_whole(info_file) != build_info();
+	
+	// No changes - don't compile
+	if( !info_changed && fs::exists(bin) && deps_unchanged() )
+		return;
 
 	bool file_changed = preprocess_and_compare();
 
 	// Only compile if the source is newer then the bin
-	if(file_changed || !fs::exists(bin))
+	if(file_changed || info_changed || !fs::exists(bin))
 	{
 		Cmd compile(
 			src_type == SrcType::C ? CC : CXX,
@@ -395,7 +409,101 @@ void compile_src_file()
 			fs::remove(bin);
 			exit(1);
 		}
+
+		// Remember what the bin was built with
+		write_build_info();
 	}
+}
+
+bool deps_unchanged()
+{
+	if( !fs::exists(dep_file) )
+		return false;
+
+	error_code ec;
+	// dep_file is rewritten each time the src is preprocessed, so its stamp is
+	// the moment all the files in it were last checked
+	fs::file_time_type checked_time = fs::last_write_time(dep_file, ec);
+	if(ec)	// Doesn't exist - rebuild 
+		return false;
+
+	// It's only a list of paths, read the whole thing
+	const string content = read_whole(dep_file);
+
+	// The dep file is in make format "target: files". The target is what the
+	// compiler makes of an output name, we give it none, so it's '-' or '-.o'.
+	size_t i = content.find(':');
+	if(i == string::npos)
+		return false;
+
+	// Check if source changed 
+	if( !file_older(src_file, checked_time) )
+		return false;
+
+	// Check if headers changed
+	string dep;
+	for(++i; i <= content.size(); ++i)
+	{
+		char c = i < content.size() ? content[i] : '\n';	// end the last dep
+
+		if(c == '\\' && i+1 < content.size())	// an escaped space or a continuation
+		{
+			++i;
+			if(content[i] != '\n')
+				dep += content[i];
+			continue;
+		}
+
+		if(c != ' ' && c != '\t' && c != '\n')
+		{
+			dep += c;
+			continue;
+		}
+
+		if( !dep.empty() )
+		{
+			if( !file_older(dep, checked_time) )
+				return false;
+			dep.clear();
+		}
+	}
+
+	return true;
+}
+
+bool file_older(const fs::path& file, const fs::file_time_type& checked_time)
+{
+	error_code ec;
+	fs::file_time_type write_time = fs::last_write_time(file, ec);
+	return !ec && write_time <= checked_time;	// a file that doesn't exist is considered newer
+}
+
+string build_info()
+{
+	// Record the compiler
+	string info(src_type == SrcType::C ? CC : CXX);
+	info += '\n';
+
+	// Record the flags
+	if(src_type == SrcType::C)
+		for(const char* opt: { CFLAGS }) info += string(opt) += '\n';
+	else
+		for(const char* opt: { CXXFLAGS }) info += string(opt) += '\n';
+
+	if(debug)
+		for(const char* opt: { DEBUG_FLAGS }) info += string(opt) += '\n';
+	else
+		for(const char* opt: { RELEASE_FLAGS }) info += string(opt) += '\n';
+
+	for(const char* arg: additional_compiler_args)
+		info += string(arg) += '\n';
+
+	return info;
+}
+
+void write_build_info()
+{
+	ofstream(info_file) << build_info();
 }
 
 void print_usage()
