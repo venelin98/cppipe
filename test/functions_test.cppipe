@@ -4,9 +4,65 @@
 #include <cppipe/commands.hpp>
 
 #include <sys/wait.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <fstream>
 #include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
 
 using namespace std;
+
+namespace {
+
+string tmp_dir;
+string log_name;
+
+int passed = 0;
+int failed = 0;
+
+// Every check calls ok(); failures are printed and counted, and main exits
+// non-zero if any check failed. run_tests.sh relies on that exit status.
+void ok(bool cond, const char* what)
+{
+	if(cond)
+		++passed;
+	else
+	{
+		++failed;
+		cerr << "FAILURE: " << what << '\n';
+	}
+}
+
+string tmp_file(const char* name)
+{
+	return tmp_dir + '/' + name;
+}
+
+void remove_tmp_dir()
+{
+	if(tmp_dir.empty())
+		return;
+	Cmd("rm", "-rf", tmp_dir)();
+	tmp_dir.clear();
+}
+
+string cat(const string& name)
+{
+	ifstream in(name);
+	return string(istreambuf_iterator<char>(in), istreambuf_iterator<char>());
+}
+
+void put(const string& name, const string& content)
+{
+	ofstream out(name);
+	out << content;
+}
+
+}
+
+
 int main(int argc, char* argv[])
 {
 	if(argc > 1)
@@ -17,6 +73,15 @@ int main(int argc, char* argv[])
 		exit(1);
 	}
 
+	// Redirection writes real files, keep them out of the cwd
+	tmp_dir = $(Cmd("mktemp", "-d", "/tmp/cppipe_tests.XXXXXX"));
+	if(tmp_dir.empty())
+	{
+		cerr << "FAILURE: mktemp -d gave nothing\n";
+		return 1;
+	}
+	log_name = tmp_file("log");
+
 	Cmd ls("ls");
 	Cmd ll("ls", "-l");
 	Cmd grep("grep");
@@ -24,18 +89,14 @@ int main(int argc, char* argv[])
 	Cmd rm("rm");
 
 	string out1 = $(ll + "src" | grep + "inl" | grep + "child");
-	if(out1.find("childProcess.inl") != string::npos)
-		cout << "OK 0/13" << endl;
+	ok(out1.find("childProcess.inl") != string::npos,
+		"$() passes the output of one command to the next");
 
 	string out2 = $(echo + "abc" + "def");
 	// "abc def" = 7 chars, trailing newlines are stripped by $()
-	if(auto len = out2.size(); len != 7)
-	{
-		cerr << "FAILURE: unexpected output length " << len << endl;
-		exit(1);
-	}
+	ok(out2.size() == 7, "$(echo + \"abc\" + \"def\") is \"abc def\", 7 chars");
 
-	Cmd success("echo", "OK 1/13");
+	Cmd success("echo", "OK 1/57");
 	Cmd fail("false");
 	Cmd unexpected("echo", "FAILURE");
 	success &&
@@ -47,34 +108,278 @@ int main(int argc, char* argv[])
 	// unexpected &&
 	// unexpected;
 
-	Cmd write_file("echo", "Existing ", " ", "file. OK 2/13");
+	Cmd write_file("echo", "Existing ", " ", "file. OK 2/57");
 
 	write_file > "file.txt";
 	grep + "Existing" < "file.txt";
 
-	echo + "Appended to file OK 3/13" >> "file.txt";
+	echo + "Appended to file OK 3/57" >> "file.txt";
 	grep + "Appended" < "file.txt" &&
 	rm + "file.txt" &&
 	fail ||
-	Cmd("echo", "OK 4/13");
+	Cmd("echo", "OK 4/57");
 
-	echo + "OK 5/13" &&
-	echo + "OK 6/13",
-	Cmd("echo", "OK 7/13");
+	echo + "OK 5/57" &&
+	echo + "OK 6/57",
+	Cmd("echo", "OK 7/57");
 
-	echo + "OK 8/13" &
-	echo + "OK 9/13" &&
-	echo + "OK 10/13";
+	echo + "OK 8/57" &
+	echo + "OK 9/57" &&
+	echo + "OK 10/57";
 
 	// wait for all detached
 	while(wait(nullptr) != -1);
 
 	Cmd run_OK = echo;
-	run_OK.append_args({ "OK 11/13" });
+	run_OK.append_args({ "OK 11/57" });
 	run( run_OK );
 
-	run({ "echo", "OK 12/13" });
+	// The commands below are built from strings: a Cmd owns its arguments
+	// (copies them), so the strings need not outlive the Cmd
+	vector<string> loglines = {
+		"echo a >> " + log_name,
+		"echo b >> " + log_name,
+	};
+	Cmd loga("sh", "-c", loglines[0]);
+	Cmd logb("sh", "-c", loglines[1]);
+
+	// ------------------------------------------------------- building a Cmd
+	{
+		Cmd base("echo", "one");
+		Cmd plus = base + "two";
+		ok(base.args.size() == 2 && plus.args.size() == 3,
+			"+ returns a new command and leaves the original alone");
+
+		base += "three";
+		ok(base.args[2] == "three", "+= appends to the command itself");
+
+		base.append_args({ "four", "five" });
+		ok(base.args.size() == 5 && base.args[4] == "five",
+			"append_args takes several and appends in order");
+	}
+
+	// ----------------------------------------------------------------- pipe
+	{
+		string out = $(Cmd("printf", "a b\nc d\n") | Cmd("grep", "c") | Cmd("tr", "a-z", "A-Z"));
+		ok(out == "C D", "| chains three commands, each gets the output of the one before");
+
+		// the last command sees the end of the input, the writer is not kept open
+		string first = $(Cmd("printf", "x\ny\n") | Cmd("head", "-n", "1"));
+		ok(first == "x", "| closes the input of the last command of the chain");
+	}
+
+	// ------------------------------------------------------------------- $()
+	{
+		ok($(Cmd("printf", "")) == "", "$() of a command with no output is empty");
+		ok($(Cmd("printf", "x\n\n\n")) == "x", "$() strips more then one trailing newline");
+		ok($(Cmd("printf", "keep\nlast")) == "keep\nlast", "$() keeps a newline that is not last");
+		ok($(Cmd("echo")) == "", "$() of an empty line is empty");
+
+		put(tmp_file("rte"), "read_to_end\n");
+		fd_t fd = open(tmp_file("rte").c_str(), O_RDONLY);
+		ok(read_to_end(fd) == "read_to_end\n",
+			"read_to_end reads a descriptor till it closes, it closes the descriptor too");
+	}
+
+	// ------------------------------------------------------------- && and ||
+	{
+		Cmd good("true");		// silent, "success" prints an OK line
+
+		put(log_name, "");
+		fail && loga;
+		ok(cat(log_name).empty(), "&& skips the right hand side of a failed command");
+
+		put(log_name, "");
+		fail || loga;
+		ok(cat(log_name) == "a\n", "|| runs the right hand side of a failed command");
+
+		put(log_name, "");
+		good || logb;
+		ok(cat(log_name).empty(), "|| skips the right hand side of a good command");
+
+		put(log_name, "");
+		good && loga && logb;
+		ok(cat(log_name) == "a\nb\n", "&& runs the whole chain when all of them work");
+
+		put(log_name, "");
+		fail && loga && logb;
+		ok(cat(log_name).empty(), "&& stops at the first failed command");
+
+		put(log_name, "");
+		fail || fail || loga;
+		ok(cat(log_name) == "a\n", "|| runs a right hand side only for the first failure");
+
+		// the header warns that C++ binds && tighter then ||, () mixes them
+		put(log_name, "");
+		(good && fail) || loga;
+		ok(cat(log_name) == "a\n", "( ) lets || see the result of an && chain");
+	}
+
+	// ------------------------------------------------------------ exit status
+	{
+		DeadProc bad = run( Cmd("sh", "-c", "exit 3") );
+		ok(bad.normal_exit && bad.exit_status == 3 && !bad,
+			"run() reports the exit status of the command");
+
+		DeadProc kept = Cmd("sh", "-c", "exit 4") && loga;
+		ok(kept.exit_status == 4, "&& keeps the status of the command that failed");
+
+		DeadProc ran = fail || Cmd("sh", "-c", "exit 7");
+		ok(ran.exit_status == 7, "|| keeps the status of the command it ran instead");
+
+		DeadProc killed = Cmd("sh", "-c", "kill -TERM $$")();
+		ok(!killed.normal_exit, "a command killed by a signal is not a normal exit");
+	}
+
+	// -------------------------------------------------- redirecting the output
+	{
+		echo + "one two three" > tmp_file("out");
+		ok(cat(tmp_file("out")) == "one two three\n", "> writes the output to a file");
+
+		// the whole file is replaced, not patched over the old content
+		put(tmp_file("out"), "aaaaaaaaaaaaaaaaaaaa\n");
+		echo + "b" > tmp_file("out");
+		ok(cat(tmp_file("out")) == "b\n", "> truncates the file it writes to");
+
+		echo + "two" >> tmp_file("out");
+		ok(cat(tmp_file("out")) == "b\ntwo\n", ">> appends to the file instead");
+
+		// a descriptor is used as it is, no truncation - that is how >> works
+		fd_t fd = open(tmp_file("fd").c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		echo + "first" > fd;
+		echo + "second" > fd;
+		close(fd);
+		ok(cat(tmp_file("fd")) == "first\nsecond\n", "> with a descriptor does not truncate");
+
+		Cmd noisy("sh", "-c", "echo to_out; echo to_err 1>&2");
+
+		noisy > tmp_file("o") >= tmp_file("e");
+		ok(cat(tmp_file("o")) == "to_out\n" && cat(tmp_file("e")) == "to_err\n",
+			"> and >= keep stdout and stderr in separate files");
+
+		noisy >> tmp_file("o") >>= tmp_file("e");
+		ok(cat(tmp_file("o")) == "to_out\nto_out\n" && cat(tmp_file("e")) == "to_err\nto_err\n",
+			">> and >>= append to both files");
+
+		// the shell's 2>&1: point our own stdout at a pipe before running it
+		{
+			fd_t fds[2];
+			pipe(fds);
+			fd_t saved = dup(1);
+			dup2(fds[1], 1);
+			noisy >= 1;
+			dup2(saved, 1);
+			close(saved);
+			close(fds[1]);
+			ok(read_to_end(fds[0]) == "to_out\nto_err\n",
+				">= 1 sends stderr where stdout goes, the shell's 2>&1");
+		}
+
+		fd_t outf = open(tmp_file("direct").c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		Cmd("echo", "direct")(0, outf, 2);
+		close(outf);
+		ok(cat(tmp_file("direct")) == "direct\n", "operator() takes the descriptors to use");
+	}
+
+	// -------------------------------------------------- redirecting the input
+	{
+		put(tmp_file("in"), "have\nneed\n");
+
+		ok($(Cmd("grep", "need") < tmp_file("in")) == "need", "< feeds a file to a command");
+
+		fd_t in = open(tmp_file("in").c_str(), O_RDONLY);
+		string lines = $(Cmd("wc", "-l") < in);
+		close(in);
+		ok(lines == "2", "< accepts a descriptor as well");
+	}
+
+	// --------------------------------------------- detach, wait, redirection
+	{
+		put(log_name, "");
+		(Cmd("sh", "-c", loglines[0]), Cmd("sh", "-c", loglines[1]));
+		ok(cat(log_name) == "a\nb\n", ", runs the commands in the order written");
+
+		put(log_name, "");
+		(Cmd("sh", "-c", loglines[0]) & Cmd("sh", "-c", loglines[1]));
+		while(wait(nullptr) != -1);		// the detached one is still running
+		string both = cat(log_name);
+		ok(both.size() == 4 && both.find("a") != string::npos && both.find("b") != string::npos,
+			"& runs the left hand command detached, the right one as usual");
+
+		Proc status = detach( Cmd("sh", "-c", "exit 5") );
+		ok(wait(status).exit_status == 5, "detach() and wait() report the exit status");
+
+		Proc sleeper = detach( Cmd("sh", "-c", "sleep 20") );
+		ok(!check_exited(sleeper).has_value(), "check_exited() is empty while it runs");
+		kill(sleeper.pid, SIGTERM);
+		ok(!wait(sleeper).normal_exit, "check_exited() and wait() report a killed command");
+
+		// give the command real pipes for out and err
+		{
+			fd_t outfds[2], errfds[2];
+			pipe(outfds);
+			pipe(errfds);
+			Proc pipes = detach( Cmd("sh", "-c", "echo out; echo err 1>&2") > outfds[1] >= errfds[1] );
+			close(outfds[1]);
+			close(errfds[1]);
+			string out = read_to_end(outfds[0]);
+			string err = read_to_end(errfds[0]);
+			ok(out == "out\n" && err == "err\n",
+				"a command can be given pipes for both out and err");
+			wait(pipes);
+		}
+
+		put(log_name, "");
+		string read_line = "read x; echo $x >> " + log_name;
+		Proc feeder = detachRedirIn( Cmd("sh", "-c", read_line) );
+		write(feeder.in, "fed\n", 4);
+		close(feeder.in);
+		wait(feeder);
+		ok(cat(log_name) == "fed\n",
+			"detachRedirIn() gives the command a pipe for its input");
+
+		Proc upper = detachRedirInOut( Cmd("tr", "a-z", "A-Z") );
+		write(upper.in, "quiet\n", 6);
+		close(upper.in);
+		ok(read_to_end(upper.out) == "QUIET\n",
+			"detachRedirInOut() gives back what it was given");
+		wait(upper);
+	}
+
+	// ------------------------------------------------- PendingCmd life time
+	{
+		put(log_name, "");
+		{
+			PendingCmd pending = Cmd("sh", "-c", loglines[0]);
+			ok(cat(log_name).empty(), "a PendingCmd has not run while it is alive");
+		}
+		ok(cat(log_name) == "a\n", "a PendingCmd runs when it goes out of scope");
+
+		put(log_name, "");
+		{
+			PendingCmd pending = Cmd("sh", "-c", loglines[0]);
+			pending.cancel();
+		}
+		ok(cat(log_name).empty(), "cancel() keeps the command of a PendingCmd from running");
+
+		ostringstream s;
+		s << (Cmd("echo", "one") + "two");
+		ok(s.str() == "\"echo\" \"one\" \"two\" ", "operator<< prints the arguments of a command");
+	}
+
+	remove_tmp_dir();
+
+	run({ "echo", "done" });
+
+	// exec() replaces this process, so its exit status becomes the test's -
+	// report the failures before that point
+	if(failed)
+	{
+		cerr << failed << " of " << (passed + failed) << " checks failed" << endl;
+		return 1;
+	}
+	cout << passed << " checks passed" << endl;
 
 	// The temporaty string is desroyed after the statement
-	exec( echo + $(echo + "OK 13/13").c_str() );
+	exec( echo + $(echo + "done") );
 }

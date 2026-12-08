@@ -7,8 +7,6 @@
 /* All CONST references are used and cast away to allow for taking
    both l and r values without using templates or making copies
 
-   char* arg pointers are kept and used NOT COPIED
-
    Anything that takes a PendingCmd takes a Cmd as well
 */
 
@@ -16,13 +14,13 @@
 class Cmd
 {
 public:
-	/* all args must be const char* */
+	/* Anything convertible to string works */
 	template<typename... Args>
 	explicit Cmd(Args...);
 
 	/* Implicitly convert from { "command", "param" }
 	 * e.g: exec({ "cmd", "arg" }); */
-	Cmd(std::initializer_list<const char*> args);
+	Cmd(std::initializer_list<std::string> args);
 
 	/* Execute the command, if arguments are not given use stdin,out,err
 	   else use the given file desciptors. this can also be used
@@ -30,23 +28,26 @@ public:
 	DeadProc operator()(fd_t in=0, fd_t out=1, fd_t err=2) const;
 
 	/* Append arguments */
-	void append_args(std::initializer_list<const char*>);
+	void append_args(std::initializer_list<std::string>);
 	/* Append an argument and return the new command */
-	Cmd operator+(const char* arg);
+	Cmd operator+(std::string arg);
 	/* Append an argument */
-	Cmd& operator+=(const char* arg);
+	Cmd& operator+=(std::string arg);
 
-	std::vector<const char*> argv; /* null terminateded arg list */
+	std::vector<std::string> args;
 };
 
 /*  An instance of a shell comand that is pending execution
     if the command is not executed during the life of the obj
-    its executed on destruction */
+    its executed on destruction
+
+    Not meant to be created manually, use Cmd instead
+*/
 class PendingCmd
 {
 public:
-	PendingCmd(std::initializer_list<const char*> cmd_args);
-	/* Can be implicitly created from a command */
+	PendingCmd(std::initializer_list<std::string> cmd_args);
+	/* Implicitly created from a command that is about to be executed */
 	PendingCmd(Cmd, fd_t in=0, fd_t out=1, fd_t err=2);
 	/* Execute the command on destruction */
 	~PendingCmd();
@@ -127,23 +128,23 @@ DeadProc operator||(DeadProc, const Cmd&);
 /* Shell operator > - redirect output to file
    shell:   cmd > file 2>&1
    becomes: cmd > "file" >=1 */
-PendingCmd& operator>(const PendingCmd&, const char* file);
+PendingCmd& operator>(const PendingCmd&, std::string file);
 /* A file descriptor can be given istead of a file path in which case
  * no truncation occurs */
 PendingCmd& operator>(const PendingCmd&, fd_t);
 /* Same but append rather then truncate the file */
-PendingCmd& operator>>(const PendingCmd&, const char* file);
+PendingCmd& operator>>(const PendingCmd&, std::string file);
 PendingCmd& operator>>(const PendingCmd&, fd_t);
 
 /* Redirect errors to file */
-PendingCmd& operator>=(const PendingCmd&, const char* file);
+PendingCmd& operator>=(const PendingCmd&, std::string file);
 PendingCmd& operator>=(const PendingCmd&, fd_t);
 /* Same but append rather then truncate the file */
-PendingCmd& operator>>=(const PendingCmd&, const char* file);
+PendingCmd& operator>>=(const PendingCmd&, std::string file);
 PendingCmd& operator>>=(const PendingCmd&, fd_t);
 
 /* Shell oprator < use file as input */
-PendingCmd& operator<(const PendingCmd&, const char* file);
+PendingCmd& operator<(const PendingCmd&, std::string file);
 PendingCmd& operator<(const PendingCmd&, fd_t);
 
 /* Shell operator & but only for single processes
@@ -151,18 +152,6 @@ PendingCmd& operator<(const PendingCmd&, fd_t);
    in shell would detach "echo a && echo b" but here
    this is not possible */
 PendingCmd operator&(const PendingCmd&, const Cmd&);
-
-// todo
-/* string that is implicitly cast to const char* and doesn't deallocate
-   to allow for simpler synthax, speed and safety
-   e.g:         echo + some_string
-   rather then: echo + some_string.c_str() */
-// class str: public std::basic_string<char> /* todo: allocator */
-// {
-// public:
-// 	using std::basic_string<char>::basic_string;
-// 	operator const char*() { return c_str();}
-// };
 
 /* Execute a command and capture the output, remove trailing newlines like the shell version
    shell:

@@ -74,7 +74,7 @@ fs::path info_file;  // the compiler and options the last build used
 bool debug = false;
 // Just compile, don't run
 bool dont_run = false;
-vector<const char*> additional_compiler_args;
+vector<string> additional_compiler_args;
 
 }
 
@@ -109,7 +109,7 @@ int main(int argc, char* argv[])
 		run += "--args";
 	}
 
-	run += bin.c_str();
+	run += bin;
 	for(int i = src_arg+1; i < argc; ++i)
 		run += argv[i];
 
@@ -139,7 +139,8 @@ int parse_args_until_src(int argc, char* argv[])
 				"The binaries are cached and recompiled only if the source or it's headers have changed\n\n"
 				"Options:\n"
 				"-g debug the binary, asserts are also enabled\n"
-				"-n don't run, just compile the file without running it\n\n"
+				"-n don't run, just compile the file without running it\n"
+				"--options=[option,]...  comma separated options, as if they were passed to cppipe\n\n"
 
 				"Any other argument that begins with '-' is passed to the compiler e.g.:\n"
 				"    cppipe -O0 file.cpp\n\n"
@@ -155,6 +156,31 @@ int parse_args_until_src(int argc, char* argv[])
 		else if( arg == "-n" )
 		{
 			dont_run = true;
+		}
+		else if( arg.substr(0, 10) == "--options=" )
+		{
+			// , separated options, as if they were passed to cppipe - shebangs
+			// can only carry one argument, this way several options fit in one:
+			// #!/usr/local/bin/cppipe --options=-O1,-lssl,-DDEFINE
+			string_view options = arg.substr(10);
+			for(size_t begin = 0; begin <= options.size(); )
+			{
+				size_t end = options.find(',', begin);
+				if(end == string_view::npos)
+					end = options.size();
+
+				string_view opt = options.substr(begin, end - begin);
+				begin = end + 1;
+
+				if(opt.empty())
+					continue;
+				if(opt == "-g")
+					debug = true;
+				else if(opt == "-n")
+					dont_run = true;
+				else
+					additional_compiler_args.emplace_back(opt);
+			}
 		}
 		else if( !arg.empty() && arg[0] == '-') // if it's an unknown option pass it to the compiler
 		{
@@ -284,11 +310,11 @@ bool preprocess_and_compare()
 		#ifdef __OpenBSD__
 		"-I/usr/local/include", // not included by default on OpenBSD
 		#endif
-		"-MD",		// write the headers the src uses
-		"-MF", dep_file.c_str(),	// ...into dep_file, by default the file name is
+		"-MD",		        // write the headers the src uses
+		"-MF", dep_file,	// ...into dep_file, by default the file name is
 					// taken from the output file, and we have none
-		"-iquote", src_dir.c_str()	// "quoted" includes are found relative to the src,
-						// the src comes in on stdin so the compiler can't know
+		"-iquote", src_dir	// "quoted" includes are found relative to the src,
+					// the src comes in on stdin so the compiler can't know
 		);
 
 	// Add preprocessor flags
@@ -308,7 +334,7 @@ bool preprocess_and_compare()
 	// Extra arguments for the compiler go to both steps: -D, -U, -I and friends can only reach
 	// the source here, this is the last point where macros are still macros,
 	// the compile below works on the already preprocessed file.
-	for(const char* arg: additional_compiler_args)
+	for(string arg: additional_compiler_args)
 		preprocess += arg;
 
 	// Read source from stdin
@@ -383,8 +409,8 @@ void compile_src_file()
 	{
 		Cmd compile(
 			src_type == SrcType::C ? CC : CXX,
-			preprocessed_file.c_str(),
-			"-o", bin.c_str()
+			preprocessed_file,
+			"-o", bin
 			);
 
 
@@ -397,11 +423,11 @@ void compile_src_file()
 		// Remap the debug source file since we compile from stdin
 		string debug_remap = "-fdebug-prefix-map=<stdin>=" + src_file.string();
 		if(debug)
-			compile.append_args({ DEBUG_FLAGS, debug_remap.c_str() });
+			compile.append_args({ DEBUG_FLAGS, debug_remap });
 		else
 			compile.append_args({ RELEASE_FLAGS });
 
-		for(const char* arg: additional_compiler_args)
+		for(string arg: additional_compiler_args)
 			compile += arg;
 
 		if( !compile() )	 // if failed to compile
@@ -436,7 +462,7 @@ bool deps_unchanged()
 	if(i == string::npos)
 		return false;
 
-	// Check if source changed 
+	// Check if source changed
 	if( !file_older(src_file, checked_time) )
 		return false;
 
@@ -495,8 +521,8 @@ string build_info()
 	else
 		for(const char* opt: { RELEASE_FLAGS }) info += string(opt) += '\n';
 
-	for(const char* arg: additional_compiler_args)
-		info += string(arg) += '\n';
+	for(string arg: additional_compiler_args)
+		info += arg + '\n';
 
 	return info;
 }

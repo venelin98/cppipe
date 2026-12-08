@@ -1,15 +1,8 @@
 #!/bin/sh
 set -e
 
-# Test cppipe functions
-OKs=$(test/functions_test.cppipe | grep OK | wc -l)
-EXPECTED=14
-if ! [ $OKs = $EXPECTED ]
-then
-    echo "Functions test failed: EXPECTED $EXPECTED OKs, got $OKs"
-    exit 1
-fi
-echo Functions test OK!
+# Test cppipe functions - it exits non-zero if any check fails
+test/functions_test.cppipe
 
 # Test on a C file
 cppipe test/c_file.c

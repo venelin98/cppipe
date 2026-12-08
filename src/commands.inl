@@ -9,16 +9,16 @@
 #include "commands.hpp"
 #include "childProcess.hpp"
 
-enum constants: I32
-{
-	FILE_PERMISIONS = S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH
-};
-
 namespace _cppipe
 {
-	inline fd_t open_or_die(const char* file, I32 flags)
+	enum constants: int32_t
 	{
-		fd_t fd = open(file, flags, FILE_PERMISIONS);
+		FILE_PERMISIONS = S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH
+	};
+
+	inline fd_t open_or_die(std::string file, int32_t flags)
+	{
+		fd_t fd = open(file.c_str(), flags, FILE_PERMISIONS);
 		if(fd == -1)
 		{
 			std::cerr << "Can't open: " << file << ' ' << strerror(errno) << std::endl;
@@ -34,43 +34,40 @@ inline Cmd::Cmd(Args... args)
 {
 }
 
-inline Cmd::Cmd(std::initializer_list<const char*> args)
-	: argv(args)
+inline Cmd::Cmd(std::initializer_list<std::string> args)
 {
-	argv.push_back(nullptr);
+	this->args.reserve(args.size());
+	for(std::string arg: args)
+		this->args.push_back(arg);
 }
 
 inline DeadProc Cmd::operator()(fd_t in, fd_t out, fd_t err) const
 {
-	Proc p = createProcess(argv.data(), in, out, err);
+	Proc p = createProcess(args, in, out, err);
 	return wait(p);
 }
 
-inline void Cmd::append_args(std::initializer_list<const char*> args)
+inline void Cmd::append_args(std::initializer_list<std::string> args)
 {
-	argv.reserve(argv.size() + args.size());
-	argv.back() = *args.begin();
-	for(auto it = args.begin() + 1; it < args.end(); ++it)
-		argv.push_back(*it);
-	argv.push_back(nullptr);
+	this->args.reserve(this->args.size() + args.size());
+	for(std::string arg: args)
+		this->args.push_back(arg);
 }
 
-inline Cmd Cmd::operator+(const char* arg)
+inline Cmd Cmd::operator+(std::string arg)
 {
 	Cmd result(*this);
-	result.argv.back() = arg;
-	result.argv.push_back(nullptr);
+	result.args.push_back(std::move(arg));
 	return result;
 }
 
-inline Cmd& Cmd::operator+=(const char* arg)
+inline Cmd& Cmd::operator+=(std::string arg)
 {
-	argv.back() = arg;
-	argv.push_back(nullptr);
+	args.push_back(std::move(arg));
 	return *this;
 }
 
-inline PendingCmd::PendingCmd(std::initializer_list<const char*> cmd_args)
+inline PendingCmd::PendingCmd(std::initializer_list<std::string> cmd_args)
 	: cmd(cmd_args)
 	, in(0)
 	, out(1)
@@ -146,7 +143,7 @@ std::string read_to_end(fd_t fd)
 
 inline void exec(const Cmd& c)
 {
-	exec_or_die(c.argv.data());
+	exec_or_die(c.args);
 }
 
 inline DeadProc run(const PendingCmd& c)
@@ -160,7 +157,7 @@ inline Proc detach(const PendingCmd& ccmd)
 	assert(!c.execed_ && "Executed command twice");
 
 	c.execed_ = true;
-	return createProcess(c.cmd.argv.data(), c.in, c.out, c.err);
+	return createProcess(c.cmd.args, c.in, c.out, c.err);
 }
 
 inline Proc detachRedirIn(const PendingCmd& ccmd)
@@ -253,9 +250,9 @@ inline DeadProc operator||(DeadProc p, const Cmd& ccmd)
 	return p;
 }
 
-inline PendingCmd& operator>(const PendingCmd& c, const char* file)
+inline PendingCmd& operator>(const PendingCmd& c, std::string file)
 {
-	fd_t fd = _cppipe::open_or_die(file, O_WRONLY | O_CREAT | O_TRUNC);
+	fd_t fd = _cppipe::open_or_die(std::move(file), O_WRONLY | O_CREAT | O_TRUNC);
 	return c > fd;
 }
 inline PendingCmd& operator>(const PendingCmd& ccmd, fd_t fd)
@@ -267,9 +264,9 @@ inline PendingCmd& operator>(const PendingCmd& ccmd, fd_t fd)
 	return c;
 }
 
-inline PendingCmd& operator>>(const PendingCmd& c, const char* file)
+inline PendingCmd& operator>>(const PendingCmd& c, std::string file)
 {
-	fd_t fd = _cppipe::open_or_die(file, O_WRONLY | O_CREAT | O_APPEND);
+	fd_t fd = _cppipe::open_or_die(std::move(file), O_WRONLY | O_CREAT | O_APPEND);
 	return c > fd;
 }
 inline PendingCmd& operator>>(const PendingCmd& c, fd_t fd)
@@ -277,9 +274,9 @@ inline PendingCmd& operator>>(const PendingCmd& c, fd_t fd)
 	return c > fd;
 }
 
-inline PendingCmd& operator>=(const PendingCmd& c, const char* file)
+inline PendingCmd& operator>=(const PendingCmd& c, std::string file)
 {
-	fd_t fd = _cppipe::open_or_die(file, O_WRONLY | O_CREAT | O_TRUNC);
+	fd_t fd = _cppipe::open_or_die(std::move(file), O_WRONLY | O_CREAT | O_TRUNC);
 	return c >= fd;
 }
 inline PendingCmd& operator>=(const PendingCmd& ccmd, fd_t fd)
@@ -291,9 +288,9 @@ inline PendingCmd& operator>=(const PendingCmd& ccmd, fd_t fd)
 	return c;
 }
 
-inline PendingCmd& operator>>=(const PendingCmd& c, const char* file)
+inline PendingCmd& operator>>=(const PendingCmd& c, std::string file)
 {
-	fd_t fd = _cppipe::open_or_die(file, O_WRONLY | O_CREAT | O_APPEND);
+	fd_t fd = _cppipe::open_or_die(std::move(file), O_WRONLY | O_CREAT | O_APPEND);
 	return c >= fd;
 }
 inline PendingCmd& operator>>=(const PendingCmd& c, fd_t fd)
@@ -301,9 +298,9 @@ inline PendingCmd& operator>>=(const PendingCmd& c, fd_t fd)
 	return c >= fd;
 }
 
-inline PendingCmd& operator<(const PendingCmd& c, const char* file)
+inline PendingCmd& operator<(const PendingCmd& c, std::string file)
 {
-	fd_t fd = _cppipe::open_or_die(file, O_RDONLY);
+	fd_t fd = _cppipe::open_or_die(std::move(file), O_RDONLY);
 	return c < fd;
 }
 inline PendingCmd& operator<(const PendingCmd& ccmd, fd_t fd)
@@ -323,7 +320,7 @@ inline PendingCmd operator&(const PendingCmd& left, const Cmd& right)
 
 inline std::ostream& operator<<(std::ostream& s, const Cmd& c)
 {
-	for(size_t i = 0; i < c.argv.size() - 1; ++i)
-		s << '"' << c.argv[i] << '"' << ' ';
+	for(const std::string& arg: c.args)
+		s << '"' << arg << '"' << ' ';
 	return s;
 }

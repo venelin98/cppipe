@@ -60,7 +60,7 @@ namespace _cppipe
 	}
 }
 
-inline Proc createProcess(const char* const argv[], fd_t in, fd_t out, fd_t err)
+inline Proc createProcess(const std::vector<std::string>& args, fd_t in, fd_t out, fd_t err)
 {
 	using _cppipe::redirect;
 
@@ -113,7 +113,7 @@ inline Proc createProcess(const char* const argv[], fd_t in, fd_t out, fd_t err)
 		redirect(out_redir ? childOut[1] : out, STDOUT_FILENO);
 		redirect(err_redir ? childErr[1] : err, STDERR_FILENO);
 
-		exec_or_die(argv);
+		exec_or_die(args);
 	}
 	else			/* parent */
 	{
@@ -131,13 +131,18 @@ inline Proc createProcess(const char* const argv[], fd_t in, fd_t out, fd_t err)
 	return p;
 }
 
-inline void exec_or_die(const char* const argv[])
+inline void exec_or_die(const std::vector<std::string>& args)
 {
-	execvp(argv[0], (char* const *)argv);
+	// execvp wants a null terminated array of char*
+	std::vector<const char*> argv;
+	argv.reserve(args.size() + 1);
+	for(const auto& arg : args)
+		argv.push_back(arg.c_str());
+	argv.push_back(nullptr);
 
-	std::cerr << "Can't execute command: " << argv[0] << ' ' << strerror(errno) << '\n';
+	execvp(argv[0], (char* const *)argv.data());
 
-	/* for(const char* const * arg = argv; *arg != nullptr; ++arg) */
-		/* std::cerr << *arg << '\n'; */
+	std::cerr << "Can't execute command: " << args[0] << ' ' << strerror(errno) << '\n';
+
 	_exit(1);		// _exit since we are a child
 }
