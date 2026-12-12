@@ -1,5 +1,6 @@
 #include <cstring>
 #include <iostream>
+#include <system_error>
 #include <assert.h>
 #include <limits.h>
 #include <sys/ioctl.h>
@@ -16,14 +17,11 @@ namespace _cppipe
 		FILE_PERMISIONS = S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH
 	};
 
-	inline fd_t open_or_die(std::string file, int32_t flags)
+	inline fd_t open_or_throw(std::string file, int32_t flags)
 	{
 		fd_t fd = open(file.c_str(), flags, FILE_PERMISIONS);
 		if(fd == -1)
-		{
-			std::cerr << "Can't open: " << file << ' ' << strerror(errno) << std::endl;
-			exit(1);
-		}
+			throw std::system_error(errno, std::generic_category(), "open " + file);
 		return fd;
 	}
 }
@@ -252,7 +250,7 @@ inline DeadProc operator||(DeadProc p, const Cmd& ccmd)
 
 inline PendingCmd& operator>(const PendingCmd& c, std::string file)
 {
-	fd_t fd = _cppipe::open_or_die(std::move(file), O_WRONLY | O_CREAT | O_TRUNC);
+	fd_t fd = _cppipe::open_or_throw(std::move(file), O_WRONLY | O_CREAT | O_TRUNC);
 	return c > fd;
 }
 inline PendingCmd& operator>(const PendingCmd& ccmd, fd_t fd)
@@ -266,7 +264,7 @@ inline PendingCmd& operator>(const PendingCmd& ccmd, fd_t fd)
 
 inline PendingCmd& operator>>(const PendingCmd& c, std::string file)
 {
-	fd_t fd = _cppipe::open_or_die(std::move(file), O_WRONLY | O_CREAT | O_APPEND);
+	fd_t fd = _cppipe::open_or_throw(std::move(file), O_WRONLY | O_CREAT | O_APPEND);
 	return c > fd;
 }
 inline PendingCmd& operator>>(const PendingCmd& c, fd_t fd)
@@ -276,7 +274,7 @@ inline PendingCmd& operator>>(const PendingCmd& c, fd_t fd)
 
 inline PendingCmd& operator>=(const PendingCmd& c, std::string file)
 {
-	fd_t fd = _cppipe::open_or_die(std::move(file), O_WRONLY | O_CREAT | O_TRUNC);
+	fd_t fd = _cppipe::open_or_throw(std::move(file), O_WRONLY | O_CREAT | O_TRUNC);
 	return c >= fd;
 }
 inline PendingCmd& operator>=(const PendingCmd& ccmd, fd_t fd)
@@ -290,7 +288,7 @@ inline PendingCmd& operator>=(const PendingCmd& ccmd, fd_t fd)
 
 inline PendingCmd& operator>>=(const PendingCmd& c, std::string file)
 {
-	fd_t fd = _cppipe::open_or_die(std::move(file), O_WRONLY | O_CREAT | O_APPEND);
+	fd_t fd = _cppipe::open_or_throw(std::move(file), O_WRONLY | O_CREAT | O_APPEND);
 	return c >= fd;
 }
 inline PendingCmd& operator>>=(const PendingCmd& c, fd_t fd)
@@ -300,7 +298,7 @@ inline PendingCmd& operator>>=(const PendingCmd& c, fd_t fd)
 
 inline PendingCmd& operator<(const PendingCmd& c, std::string file)
 {
-	fd_t fd = _cppipe::open_or_die(std::move(file), O_RDONLY);
+	fd_t fd = _cppipe::open_or_throw(std::move(file), O_RDONLY);
 	return c < fd;
 }
 inline PendingCmd& operator<(const PendingCmd& ccmd, fd_t fd)

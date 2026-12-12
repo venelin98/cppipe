@@ -1,4 +1,5 @@
 #include <iostream>
+#include <system_error>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <errno.h>
@@ -21,10 +22,7 @@ inline DeadProc wait(Proc p)
 {
 	int status;
 	if( waitpid(p.pid, &status, 0) == -1 )
-	{
-		std::cerr << "waitpid encountered an error: " << strerror(errno) << std::endl;
-		exit(1);
-	}
+		throw std::system_error(errno, std::generic_category(), "waitpid");
 	return DeadProc(p, status);
 }
 
@@ -39,10 +37,7 @@ inline std::optional<DeadProc> check_exited(Proc p)
 		result = std::nullopt;
 	}
 	else if(rc == -1)	// waitpid error
-	{
-		std::cerr << "waitpid encountered an error: " << strerror(errno) << std::endl;
-		exit(1);
-	}
+		throw std::system_error(errno, std::generic_category(), "waitpid");
 	else			// finished
 	{
 		result = DeadProc(p, status);
