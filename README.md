@@ -1,33 +1,55 @@
 cppipe - C Plus Pipe
 ====================
-cppipe is a utility for Linux that allows you to use C/C++ programs as scripts.  
-It also offers a shell like syntax for seamless command execution
+Ever wanted to execute C/C++ files directly, like you do for Python? With cppipe you can!
 
-In this way your scripts can benefit from increased control and speed, while
-maintaining a lot of the potential for simple command call syntax.
-
-C/C++ programs are cached and only recompiled if needed.
-
-
-The idea
---------
-People often avoid C++ and resort to scripting languages like Python or shell,
-not because they offer a better syntax for the task at hand, but because
-execution is easier.
-
-Having an executable separate from the source file (like in C/C++) introduces
-overhead when these files are modified. Confusion can also arise as to which
-source file was used to produce this executable.
-
-cppipe solves this - Python like source file execution, without sacrificing
-performance.
+    cppipe main.cpp
 
 
 Installation
 ------------
 curl -fsSL https://gitlab.com/venelin98/cppipe/raw/master/install.sh | sudo sh
 
-Running a C/C++ source file
+
+Executable scripts (#!)
+-----------------------
+
+    #!/usr/local/bin/cppipe
+    int main(int argc, char** argv) { /* ... */ }
+
+    chmod +x script.cpp
+    ./script.cpp arg1 arg2
+    
+
+One file, standalone or included
+--------------------------------
+cppipe offers an analogue to Python's `if __name__ == "__main__"`:
+
+    #!/usr/local/bin/cppipe
+    #include <sys/stat.h>
+
+    void rc_local()
+    {
+        // Any user can sleep/hibernate
+        chmod("/sys/power/state",
+              S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP|S_IROTH|S_IWOTH);
+    }
+
+    #if __INCLUDE_LEVEL__ == 0
+    int main(){ rc_local(); }
+    #endif
+
+In another script:
+
+    #include "rc.local"
+
+    int main()
+    {
+        rc_local();
+        // ... the rest of the boot script
+    }
+
+
+Usage
 ---------------------------
 cppipe PATH_TO_SRC [ARGUMENTS_FOR_YOUR_PROGRAM]...
 
@@ -69,46 +91,18 @@ where cppipe searches for the source file if it isn't in the current directory.
     cppipe backup.cpp          # found in $HOME/bin/cpp
 
 
-Executable scripts (#!)
------------------------
-cppipe ignores a leading '#!' line, so a source file can be made directly
-executable:
+The idea
+--------
+People often avoid C++ and resort to scripting languages like Python or shell,
+not because they offer a better syntax for the task at hand, but because
+execution is easier.
 
-    #!/usr/local/bin/cppipe
-    int main(int argc, char** argv) { /* ... */ }
+Having an executable separate from the source file (like in C/C++) introduces
+overhead when these files are modified. Confusion can also arise as to which
+source file was used to produce this executable.
 
-    chmod +x script.cpp
-    ./script.cpp arg1 arg2
-    
-
-One file, standalone or included
---------------------------------
-cppipe offers an analogue to Python's `if __name__ == "__main__"`:
-
-    #!/usr/local/bin/cppipe
-    #include <sys/stat.h>
-
-    void rc_local()
-    {
-        // Any user can sleep/hibernate
-        chmod("/sys/power/state",
-              S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP|S_IROTH|S_IWOTH);
-    }
-
-    #if __INCLUDE_LEVEL__ == 0
-    int main(){ rc_local(); }
-    #endif
-
-As /etc/rc.local it runs main() of its own; a bigger script with a main() of
-its own pulls the same file in and uses the function:
-
-    #include "rc.local"
-
-    int main()
-    {
-        rc_local();
-        // ... the rest of the boot script
-    }
+cppipe solves this - Python like source file execution, without sacrificing
+performance.
 
 
 Is it fast?
@@ -160,20 +154,6 @@ between it and the kernel.
 Why the cached binary beats a JIT, what the bytecode caches of the
 interpreters and the code caches of the VMs actually save, and how cppipe is
 configured to get there - see docs/how_it_works.md.
-
-
-Testing
--------
-    ./run_tests.sh
-
-Runs the library test (test/functions_test.cppipe, 58 OK lines expected), a C
-source file (test/c_file.c), test/command_line_test.sh, which exercises
-CPPIPEPATH by resolving c_file.c from test/, and test/recompile_test.sh, which
-copies the fixture files of test/recompile/ into a temporary directory with a
-cache of its own, and checks when cppipe rebuilds: not on a plain run and not
-when a header was only touched, but when the content of a header, an option or
-the compiler changes.
-
 
 Documentation
 -------------
